@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <!-- Viewport: membuat tampilan menyesuaikan lebar layar ponsel (responsif) -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DocuScan · Pengolahan Citra Dokumen</title>
+  <!-- Stylesheet tema hijau-putih. url_for() adalah fungsi Jinja2/Flask yang menghasilkan alamat file di folder static/ -->
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<style>
+.detail-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.detail-grid div {padding:12px;border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;gap:5px}
+.detail-grid span {font-size:12px;color:var(--muted)}
+@media(max-width:700px){.detail-grid{grid-template-columns:1fr}}
+</style></head>
+<body>
+
+<!-- Ikon -->
+<!-- Sprite SVG: ikon didefinisikan sekali di sini lalu dipakai berulang lewat svg + use href="#i-nama". Ukuran 0x0 agar tidak tampil -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="m9 14-5-5 5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M1 4v6h6"/><path d="M3.5 15a9 9 0 1 0 2.1-9.4L1 10"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
+</svg>
+
+<!-- Bar progres tipis di atas layar. Tampil saat server sedang memproses (class busy pada body) dan di bawahnya overlay seret-lepas (class dragging) -->
+<div class="progress" aria-hidden="true"></div>
+<div class="drop" aria-hidden="true">Lepaskan gambar untuk membuka</div>
+
+<!-- ===== HEADER: logo dan tombol aksi utama ===== -->
+<header class="topbar">
+  <div class="topbar-inner">
+    <!-- Logo dan nama aplikasi -->
+    <div class="brand">
+      <span class="brand-mark"><svg class="ic"><use href="#i-scan"/></svg></span>
+      <div class="brand-text"><span class="brand-name">DocuScan</span><span class="brand-sub">Pengolahan citra dokumen</span></div>
+    </div>
+    <!-- Tombol aksi: Unggah, Kamera (toggle), Urungkan, Reset, Unduh PNG. Urungkan, Reset, dan Unduh awalnya disabled; app.js yang mengaktifkannya sesuai state. Teks tombol (.lbl) disembunyikan di layar kecil -->
+    <div class="actions">
+      <button type="button" class="btn" id="openBtn" title="Unggah gambar"><svg class="ic"><use href="#i-upload"/></svg><span class="lbl">Unggah</span></button>
+      <button type="button" class="btn" id="cameraBtn" title="Nyalakan atau matikan kamera"><svg class="ic"><use href="#i-camera"/></svg><span class="lbl" id="cameraLbl">Kamera</span></button>
+      <!-- Garis pemisah vertikal antara dua kelompok tombol -->
+      <span class="sep"></span>
+      <button type="button" class="btn" id="undoBtn" title="Urungkan (Ctrl+Z)" disabled><svg class="ic"><use href="#i-undo"/></svg><span class="lbl">Urungkan</span></button>
+      <button type="button" class="btn" id="resetBtn" title="Kembali ke gambar asli" disabled><svg class="ic"><use href="#i-reset"/></svg><span class="lbl">Reset</span></button>
+      <button type="button" class="btn primary" id="downloadBtn" title="Unduh hasil sebagai PNG" disabled><svg class="ic"><use href="#i-download"/></svg><span class="lbl">Unduh PNG</span></button>
+    </div>
+  </div>
+</header>
+
+<!-- ===== KONTEN UTAMA: grid dua kolom (kiri: pratinjau dan histogram, kanan: panel alat) ===== -->
+<main class="shell">
+  <div class="workspace">
+
+    <!-- Kolom kiri -->
+    <div class="main-col">
+      <!-- Pratinjau -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Pratinjau</h2>
+          <!-- Pill status mode. Atribut data-state bernilai idle, image, atau live (diatur app.js lewat render()) -->
+          <span class="pill" id="modePill" data-state="idle"><i></i><span id="modeText">Siap</span></span>
+        </div>
+
+        <!-- Dua panel berdampingan: Input (kiri) dan Hasil (kanan) -->
+        <div class="compare">
+          <figure>
+            <figcaption>Input</figcaption>
+            <div class="frame">
+              <!-- Panel Input: video untuk kamera live, img untuk gambar asli. Hanya salah satu yang tampil, diatur CSS lewat class live atau has-image pada body. Atribut muted dan playsinline membuat video bisa autoplay di ponsel -->
+              <video id="video" autoplay playsinline muted></video>
+              <img id="originalImg" alt="Gambar asli">
+              <!-- Placeholder: tampil selama belum ada gambar atau kamera -->
+              <div class="placeholder">
+                <div class="ph-icon"><svg class="ic"><use href="#i-image"/></svg></div>
+                <b>Belum ada gambar</b>
+                <span>Unggah foto dokumen atau nyalakan kamera. Bisa juga seret file ke halaman ini atau tempel dengan Ctrl+V.</span>
+                <div class="ph-actions">
+                  <button type="button" class="btn primary" id="emptyOpen"><svg class="ic"><use href="#i-upload"/></svg>Pilih gambar</button>
+                  <button type="button" class="btn" id="emptyCamera"><svg class="ic"><use href="#i-camera"/></svg>Nyalakan kamera</button>
+                </div>
+              </div>
+              <!-- Bar kamera: tombol Ambil foto dan Matikan, hanya tampil saat mode live -->
+              <div class="capture-bar">
+                <button type="button" class="btn primary" id="captureBtn"><svg class="ic"><use href="#i-camera"/></svg>Ambil foto</button>
+                <button type="button" class="btn" id="stopBtn">Matikan</button>
+              </div>
+            </div>
+          </figure>
+
+          <figure>
+            <!-- Badge Pratinjau atau Live di judul panel Hasil. Di bawahnya: canvas menampilkan hasil filter realtime (live.js), img menampilkan hasil dari server (OpenCV) -->
+            <figcaption>Hasil <span class="badge" id="badge" hidden>Pratinjau</span></figcaption>
+            <div class="frame">
+              <canvas id="liveCanvas"></canvas>
+              <img id="resultImg" alt="Hasil pengolahan">
+              <div class="placeholder">
+                <div class="ph-icon"><svg class="ic"><use href="#i-sliders"/></svg></div>
+                <b>Hasil pengolahan</b>
+                <span>Pilih filter di panel kanan. Saat kamera menyala, filter tampil langsung.</span>
+              </div>
+            </div>
+          </figure>
+        </div>
+
+        <!-- Baris informasi: #trail = riwayat proses (Asli › Grayscale › ...), #size = ukuran gambar -->
+        <div class="meta"><span id="trail"></span><span id="size"></span></div>
+
+        <div class="before-after-wrap">
+          <div class="card-head"><h3>Perbandingan Before–After</h3><span class="hint">Geser pembatas untuk membandingkan (Kiri: Before · Kanan: After)</span></div>
+          <div class="ba-stage" id="baStage">
+            <img id="baResult" alt="Gambar sesudah pemrosesan">
+            <div class="ba-before" id="baBefore"><img id="baOriginal" alt="Gambar sebelum pemrosesan"></div>
+            <span class="ba-label ba-label-before">BEFORE</span><span class="ba-label ba-label-after">AFTER</span>
+            <div class="ba-divider" id="baDivider"><span>↔</span></div>
+          </div>
+          <div class="ba-control"><label for="baSlider">Geser perbandingan</label><input id="baSlider" type="range" min="0" max="100" value="50"><output id="baValue">50%</output></div>
+        </div>
+      </section>
+
+      <!-- Perbandingan histogram sebelum dan sesudah pemrosesan -->
+      <section class="card">
+        <div class="card-head hist-card-head">
+          <div>
+            <h2>Perbandingan Histogram</h2>
+            <span class="hint">Intensitas 0–255 · sumbu Y = jumlah piksel</span>
+          </div>
+          <div class="hist-switch" role="group" aria-label="Pilih mode histogram yang dibandingkan">
+            <button type="button" class="hist-tab active" data-hist-mode="rgb" aria-pressed="true">RGB</button>
+            <button type="button" class="hist-tab" data-hist-mode="gray" aria-pressed="false">Grayscale</button>
+          </div>
+        </div>
+
+        <!-- Hanya 2 grafik utama yang tampil berdampingan: Sebelum vs Sesudah sesuai kanal yang dipilih -->
+        <div class="hist-grid" id="histCompareMain">
+          <figure>
+            <figcaption id="histPrimaryBeforeTitle">Sebelum · RGB</figcaption>
+            <canvas id="histPrimaryBefore"></canvas>
+          </figure>
+          <figure>
+            <figcaption id="histPrimaryAfterTitle">Sesudah · RGB</figcaption>
+            <canvas id="histPrimaryAfter"></canvas>
+          </figure>
+        </div>
+
+        <!-- Seluruh histogram lengkap (RGB, Grayscale, serta kanal R, G, B terpisah) di-minimize dalam accordion -->
+        <details class="hist-minimized" id="histMoreDetails">
+          <summary>
+            <span>Lihat semua histogram lainnya (<span id="histSecondaryLabel">Grayscale &amp; Kanal R / G / B</span>)</span>
+            <span class="hist-summary-badge">Minimize / Buka</span>
+          </summary>
+          <div class="hist-minimized-body">
+            <div class="hist-grid">
+              <figure>
+                <figcaption id="histSecondaryBeforeTitle">Sebelum · Grayscale</figcaption>
+                <canvas id="histSecondaryBefore"></canvas>
+              </figure>
+              <figure>
+                <figcaption id="histSecondaryAfterTitle">Sesudah · Grayscale</figcaption>
+                <canvas id="histSecondaryAfter"></canvas>
+              </figure>
+            </div>
+            <div class="hist-channels-grid">
+              <figure><figcaption>Sebelum · Merah (R)</figcaption><canvas id="histBeforeR"></canvas></figure>
+              <figure><figcaption>Sesudah · Merah (R)</figcaption><canvas id="histAfterR"></canvas></figure>
+              <figure><figcaption>Sebelum · Hijau (G)</figcaption><canvas id="histBeforeG"></canvas></figure>
+              <figure><figcaption>Sesudah · Hijau (G)</figcaption><canvas id="histAfterG"></canvas></figure>
+              <figure><figcaption>Sebelum · Biru (B)</figcaption><canvas id="histBeforeB"></canvas></figure>
+              <figure><figcaption>Sesudah · Biru (B)</figcaption><canvas id="histAfterB"></canvas></figure>
+            </div>
+          </div>
+        </details>
+
+        <p class="hint" style="margin-top:12px">Histogram utama menampilkan perbandingan langsung Sebelum dan Sesudah (otomatis menyesuaikan jenis filter atau dapat dipilih manual). Buka bagian di atas untuk melihat seluruh histogram lainnya.</p>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>Statistik Histogram</h2><span class="hint">Sebelum dan sesudah</span></div>
+        <div class="stats-table-wrap"><table class="stats-table"><thead><tr><th>Kanal</th><th>Min</th><th>Max</th><th>Rata-rata</th><th>Std. deviasi</th></tr></thead><tbody id="statsBody"><tr><td colspan="5">Unggah gambar untuk melihat statistik.</td></tr></tbody></table></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head kernel-card-head">
+          <div>
+            <h2>Visualisasi Kernel &amp; Operasi</h2>
+            <span class="hint" id="kernelTitle">Pilih filter atau penyesuaian untuk melihat visualisasi matriks &amp; rumus</span>
+          </div>
+          <div class="kernel-badges" id="kernelBadges"></div>
+        </div>
+
+        <div class="kernel-formula-bar" id="kernelFormulaWrap" hidden>
+          <span class="kernel-formula-lbl">Rumus Aktif</span>
+          <code id="kernelFormula"></code>
+        </div>
+
+        <div id="kernelMatrix" class="kernel-matrix">
+          <div class="kernel-empty">Unggah gambar atau nyalakan kamera, lalu pilih alat pengolahan untuk melihat struktur kernel dan alur perhitungannya.</div>
+        </div>
+
+        <div id="kernelSteps" class="kernel-steps" hidden></div>
+        <p class="hint kernel-desc" id="algorithmInfo">Pilih operasi untuk melihat informasi proses dan parameter yang digunakan.</p>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>Detail Algoritma & Kernel</h2><span class="hint">Parameter teknis pemrosesan</span></div>
+        <div class="detail-grid">
+          <div><b>Median Filter</b><span>Kernel 5 × 5 · insertion sort manual 25 piksel</span></div>
+          <div><b>Gaussian Blur</b><span>Kernel 5 × 5 · konvolusi separabel [1, 4, 6, 4, 1]</span></div>
+          <div><b>Sharpening</b><span>Kernel 3 × 3: [0 -1 0; -1 5 -1; 0 -1 0]</span></div>
+          <div><b>Edge Detection</b><span>Sobel X dan Y 3 × 3 · akar Newton-Raphson manual</span></div>
+          <div><b>Sketch</b><span>Gaussian 21 × 21 binomial orde 20 + color dodge</span></div>
+          <div><b>Histogram & Statistik</b><span>256 bin manual · min, max, rata-rata, std. deviasi manual</span></div>
+        </div>
+        <p class="hint" id="algorithmDetailNote">Seluruh perhitungan piksel, pengurutan, konvolusi, dan statistik dikerjakan secara manual tanpa fungsi filter library.</p>
+      </section>
+    </div>
+
+    <!-- Alat -->
+    <aside class="panel card" id="panel">
+      <h2>Alat pengolahan</h2>
+      <!-- Teks bantuan yang berubah sesuai mode (objek HINTS di app.js) -->
+      <p class="hint" id="modeHint"></p>
+
+      <!-- Slider penyesuaian. data-adjust = nama operasi; data-apply pada tombol = operasi yang disimpan. Mode gambar: geser = pratinjau, Terapkan = simpan. Mode live: berlaku langsung pada video -->
+      <h3>Penyesuaian</h3>
+      <div class="slider">
+        <div class="slider-head"><label for="brightness">Brightness</label><output id="brightnessVal">0</output></div>
+        <input type="range" id="brightness" data-adjust="brightness" min="-100" max="100" value="0">
+        <button type="button" class="btn sm" data-apply="brightness" disabled>Terapkan</button>
+      </div>
+      <div class="slider">
+        <div class="slider-head"><label for="contrast">Contrast</label><output id="contrastVal">100%</output></div>
+        <input type="range" id="contrast" data-adjust="contrast" min="50" max="200" value="100">
+        <button type="button" class="btn sm" data-apply="contrast" disabled>Terapkan</button>
+      </div>
+      <div class="slider">
+        <div class="slider-head"><label for="threshold">Threshold</label><output id="thresholdVal">128</output></div>
+        <input type="range" id="threshold" data-adjust="threshold" min="0" max="255" value="128">
+        <button type="button" class="btn sm" data-apply="threshold" disabled>Terapkan</button>
+      </div>
+
+      <h3>Filter</h3>
+      <!-- Tombol filter (chip). data-op = nama operasi di OPERATIONS (app.py) dan OPS (live.js). aria-pressed menandai filter yang aktif pada video live. Atribut title = tooltip -->
+      <div class="filters">
+        <button type="button" class="chip" data-op="grayscale" aria-pressed="false" title="Ubah menjadi keabuan">Grayscale</button>
+        <button type="button" class="chip" data-op="negative" aria-pressed="false" title="Balik intensitas warna">Negative</button>
+        <button type="button" class="chip" data-op="sketch" aria-pressed="false" title="Efek sketsa pensil">Sketch</button>
+        <button type="button" class="chip" data-op="blur" aria-pressed="false" title="Haluskan gambar">Blur</button>
+        <button type="button" class="chip" data-op="sharpen" aria-pressed="false" title="Pertajam detail dan tepi">Sharpening</button>
+        <button type="button" class="chip" data-op="noise" aria-pressed="false" title="Median blur untuk mengurangi bintik">Noise Reduction</button>
+        <button type="button" class="chip" data-op="equalize" aria-pressed="false" title="Ratakan distribusi histogram">Equalization</button>
+        <button type="button" class="chip" data-op="edge" aria-pressed="false" title="Deteksi tepi Sobel 3x3 manual">Edge Detection</button>
+        <button type="button" class="chip" data-op="mirroring" aria-pressed="false" title="Cerminkan secara horizontal">Mirroring</button>
+      </div>
+    </aside>
+
+  </div>
+</main>
+
+<!-- Footer -->
+<footer class="foot">DocuScan · Proyek Pengolahan Citra Digital</footer>
+
+<!-- Input file tersembunyi, dipicu lewat tombol Unggah. accept="image/*" hanya menerima file gambar -->
+<input type="file" id="fileInput" accept="image/*" hidden>
+<!-- Toast: notifikasi pesan singkat atau error (aria-live agar dibacakan oleh pembaca layar) -->
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<!-- Urutan skrip penting: live.js harus dimuat lebih dulu karena app.js memakai objek LiveFX -->
+<script src="{{ url_for('static', filename='live.js') }}"></script>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
